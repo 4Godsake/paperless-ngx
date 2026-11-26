@@ -140,6 +140,7 @@ import {
 import { ShareLinksDialogComponent } from '../common/share-links-dialog/share-links-dialog.component'
 import { SuggestionsDropdownComponent } from '../common/suggestions-dropdown/suggestions-dropdown.component'
 import { DocumentNotesComponent } from '../document-notes/document-notes.component'
+import { DocumentAttachmentsComponent } from '../document-attachments/document-attachments.component'
 import { ComponentWithPermissions } from '../with-permissions/with-permissions.component'
 import { DocumentBarcodesComponent } from './document-barcodes/document-barcodes.component'
 import { DocumentHistoryComponent } from './document-history/document-history.component'
@@ -155,6 +156,7 @@ enum DocumentDetailNavIDs {
   Permissions = 6,
   History = 7,
   Duplicates = 8,
+  Attachments = 9,
 }
 
 enum ContentRenderType {
@@ -179,6 +181,7 @@ interface IncomingDocumentUpdate {
     PageHeaderComponent,
     CustomFieldsDropdownComponent,
     DocumentNotesComponent,
+    DocumentAttachmentsComponent,
     DocumentHistoryComponent,
     CheckComponent,
     DateComponent,

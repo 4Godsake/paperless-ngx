@@ -376,6 +376,16 @@
           </li>
         }
 
+        <li [ngbNavItem]="DocumentDetailNavIDs.Attachments">
+          <a class="text-nowrap" ngbNavLink i18n>Attachments</a>
+          <ng-template ngbNavContent>
+            <pngx-document-attachments
+              [documentId]="documentId()"
+              [editable]="userCanEdit"
+            ></pngx-document-attachments>
+          </ng-template>
+        </li>
+
         @if (historyEnabled) {
           <li [ngbNavItem]="DocumentDetailNavIDs.History">
             <a ngbNavLink i18n>History</a>

@@ -2105,9 +2105,69 @@ class DocumentViewSet(
         head = uploaded.read(4096)
         uploaded.seek(0)
         mime = magic.from_buffer(head, mime=True) or "application/octet-stream"
-        if not (mime.startswith("image/") or mime == "application/pdf"):
+
+        # libmagic reports application/octet-stream for plenty of legitimate
+        # archives (small zips in particular), which would make the allow-list
+        # useless for them. Fall back to magic-byte sniffing, which cannot be
+        # spoofed by renaming a file.
+        if mime in ("application/octet-stream", "application/unknown"):
+            signatures = (
+                (b"PK\x03\x04", "application/zip"),
+                (b"7z\xbc\xaf\x27\x1c", "application/x-7z-compressed"),
+                (b"Rar!\x1a\x07", "application/x-rar-compressed"),
+                (b"\x1f\x8b", "application/gzip"),
+                (b"%PDF", "application/pdf"),
+                (b"\x89PNG", "image/png"),
+                (b"\xff\xd8\xff", "image/jpeg"),
+                (b"GIF8", "image/gif"),
+                (b"II*\x00", "image/tiff"),
+                (b"MM\x00*", "image/tiff"),
+                (b"BM", "image/bmp"),
+            )
+            for signature, detected in signatures:
+                if head.startswith(signature):
+                    mime = detected
+                    break
+            else:
+                if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+                    mime = "image/webp"
+
+        # Broad but explicit allow-list, overridable via env:
+        #   PAPERLESS_ATTACHMENT_ALLOWED_TYPES="image/png,application/pdf,..."
+        # Note: image/svg+xml and text/html are deliberately excluded - they can
+        # carry script and would turn this endpoint into a same-origin XSS vector.
+        default_allowed = (
+            "image/jpeg,image/png,image/gif,image/webp,image/tiff,image/bmp,"
+            "image/heic,"
+            "application/pdf,text/plain,text/csv,"
+            "application/zip,application/x-zip-compressed,"
+            "application/x-7z-compressed,application/x-rar-compressed,"
+            "application/gzip,"
+            "application/msword,application/vnd.ms-excel,"
+            "application/vnd.ms-powerpoint,"
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document,"
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,"
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation,"
+            "message/rfc822"
+        )
+        configured = getattr(
+            settings,
+            "PAPERLESS_ATTACHMENT_ALLOWED_TYPES",
+            default_allowed,
+        )
+        if isinstance(configured, str):
+            allowed = {
+                item.strip().lower() for item in configured.split(",") if item.strip()
+            }
+        else:  # pragma: no cover - tuple/list form
+            allowed = {str(item).strip().lower() for item in configured}
+
+        if mime.lower() not in allowed:
             raise ValidationError(
-                {"file": f"Unsupported attachment type: {mime}"},
+                {
+                    "file": f"Unsupported attachment type: {mime}. "
+                    "Allowed: images (except SVG), PDF, Office, text, ZIP/7z/RAR.",
+                },
             )
 
         digest = hashlib.sha256()
