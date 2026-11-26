@@ -2249,8 +2249,24 @@ class DocumentViewSet(
             handle,
             content_type=attachment.mime_type or "application/octet-stream",
         )
+
+        # ?inline=1 lets the browser render the file instead of downloading it,
+        # but only for formats that cannot execute script. HTML and SVG stay
+        # on the attachment path so this can never become a same-origin XSS.
+        inline_requested = request.GET.get("inline") in ("1", "true", "yes")
+        inline_safe = attachment.mime_type in (
+            "application/pdf",
+            "text/plain",
+            "text/csv",
+            "message/rfc822",
+        ) or (
+            attachment.mime_type.startswith("image/")
+            and attachment.mime_type != "image/svg+xml"
+        )
+        disposition = "inline" if (inline_requested and inline_safe) else "attachment"
+
         response["Content-Disposition"] = (
-            "attachment; filename*=UTF-8''" + quote(attachment.original_name)
+            f"{disposition}; filename*=UTF-8''" + quote(attachment.original_name)
         )
         return response
 

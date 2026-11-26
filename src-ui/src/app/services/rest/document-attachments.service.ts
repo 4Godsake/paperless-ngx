@@ -40,4 +40,14 @@ export class DocumentAttachmentsService {
       `${this.base(documentId)}?id=${attachmentId}`
     )
   }
+
+  /** Inline URL, lets the browser render the file instead of downloading it. */
+  inlineUrl(attachment: DocumentAttachment): string {
+    return `${attachment.download_url}?inline=1`
+  }
+
+  /** Fetch a text-ish attachment for preview (disposition is irrelevant here). */
+  text(attachment: DocumentAttachment): Observable<string> {
+    return this.http.get(attachment.download_url, { responseType: 'text' })
+  }
 }

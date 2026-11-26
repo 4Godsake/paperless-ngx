@@ -1,17 +1,21 @@
 import { CommonModule } from '@angular/common'
 import {
   Component,
+  computed,
   effect,
   inject,
   input,
   signal,
   untracked,
 } from '@angular/core'
+import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser'
 import { firstValueFrom } from 'rxjs'
 import {
   DocumentAttachment,
   DocumentAttachmentsService,
 } from 'src/app/services/rest/document-attachments.service'
+
+type PreviewKind = 'image' | 'pdf' | 'text'
 
 const ACCEPT_TYPES =
   '.png,.jpg,.jpeg,.gif,.webp,.tif,.tiff,.bmp,.heic,' +
@@ -22,6 +26,62 @@ const ACCEPT_TYPES =
   selector: 'pngx-document-attachments',
   standalone: true,
   imports: [CommonModule],
+  styles: [
+    `
+      .att-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 1080;
+        background: rgba(0, 0, 0, 0.65);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 1rem;
+      }
+      .att-dialog {
+        background: var(--bs-body-bg, #fff);
+        color: var(--bs-body-color, #212529);
+        border-radius: 0.5rem;
+        width: min(1100px, 100%);
+        height: min(86vh, 900px);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
+      }
+      .att-body {
+        flex: 1 1 auto;
+        overflow: auto;
+        background: #f1f3f5;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .att-body img {
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+      .att-body iframe {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        background: #fff;
+      }
+      .att-body pre {
+        margin: 0;
+        padding: 0.75rem;
+        width: 100%;
+        height: 100%;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+        background: #fff;
+        text-align: left;
+      }
+    `,
+  ],
   template: `
     <div class="mb-3">
       @if (editable()) {
@@ -55,8 +115,6 @@ const ACCEPT_TYPES =
             <li class="d-flex align-items-center gap-2 py-1 border-bottom">
               <a
                 [href]="attachment.download_url"
-                target="_blank"
-                rel="noopener"
                 class="text-truncate flex-grow-1"
                 [title]="attachment.original_name"
                 >{{ attachment.original_name }}</a
@@ -64,6 +122,15 @@ const ACCEPT_TYPES =
               <small class="text-muted text-nowrap">{{
                 humanSize(attachment.size)
               }}</small>
+              @if (previewKindOf(attachment); as kind) {
+                <button
+                  type="button"
+                  class="btn btn-sm btn-outline-secondary"
+                  (click)="openPreview(attachment)"
+                >
+                  Preview
+                </button>
+              }
               @if (editable()) {
                 <button
                   type="button"
@@ -78,10 +145,55 @@ const ACCEPT_TYPES =
         </ul>
       }
     </div>
+
+    @if (previewAttachment(); as preview) {
+      <div class="att-backdrop" (click)="closePreview()">
+        <div class="att-dialog" (click)="$event.stopPropagation()">
+          <div
+            class="d-flex align-items-center gap-2 px-3 py-2 border-bottom"
+          >
+            <strong class="text-truncate flex-grow-1">{{
+              preview.original_name
+            }}</strong>
+            <a
+              class="btn btn-sm btn-outline-secondary"
+              [href]="preview.download_url"
+              >Download</a
+            >
+            <button
+              type="button"
+              class="btn btn-sm btn-outline-secondary"
+              (click)="closePreview()"
+            >
+              Close
+            </button>
+          </div>
+
+          <div class="att-body">
+            @switch (previewKind()) {
+              @case ('image') {
+                <img [src]="inlineUrl(preview)" [alt]="preview.original_name" />
+              }
+              @case ('pdf') {
+                <iframe [src]="pdfUrl()" [title]="preview.original_name"></iframe>
+              }
+              @default {
+                @if (previewLoading()) {
+                  <div class="spinner-border" role="status"></div>
+                } @else {
+                  <pre>{{ previewText() }}</pre>
+                }
+              }
+            }
+          </div>
+        </div>
+      </div>
+    }
   `,
 })
 export class DocumentAttachmentsComponent {
   private attachmentsService = inject(DocumentAttachmentsService)
+  private sanitizer = inject(DomSanitizer)
 
   readonly documentId = input.required<number>()
   readonly editable = input<boolean>(false)
@@ -92,6 +204,25 @@ export class DocumentAttachmentsComponent {
   readonly loading = signal(false)
   readonly uploading = signal(false)
   readonly error = signal<string | null>(null)
+
+  readonly previewAttachment = signal<DocumentAttachment | null>(null)
+  readonly previewText = signal<string>('')
+  readonly previewLoading = signal(false)
+
+  readonly previewKind = computed<PreviewKind | null>(() => {
+    const attachment = this.previewAttachment()
+    return attachment ? this.previewKindOf(attachment) : null
+  })
+
+  readonly pdfUrl = computed<SafeResourceUrl | null>(() => {
+    const attachment = this.previewAttachment()
+    if (!attachment || this.previewKind() !== 'pdf') {
+      return null
+    }
+    return this.sanitizer.bypassSecurityTrustResourceUrl(
+      this.attachmentsService.inlineUrl(attachment)
+    )
+  })
 
   constructor() {
     // React to the input instead of reading it once in ngOnInit: the tab
@@ -120,6 +251,49 @@ export class DocumentAttachmentsComponent {
         this.error.set('Could not load attachments.')
       },
     })
+  }
+
+  /** Which previewer applies, or null when the format cannot be rendered. */
+  previewKindOf(attachment: DocumentAttachment): PreviewKind | null {
+    const mime = (attachment.mime_type || '').toLowerCase()
+    if (mime.startsWith('image/') && mime !== 'image/svg+xml') {
+      return 'image'
+    }
+    if (mime === 'application/pdf') {
+      return 'pdf'
+    }
+    if (['text/plain', 'text/csv', 'message/rfc822'].includes(mime)) {
+      return 'text'
+    }
+    return null
+  }
+
+  inlineUrl(attachment: DocumentAttachment): string {
+    return this.attachmentsService.inlineUrl(attachment)
+  }
+
+  openPreview(attachment: DocumentAttachment): void {
+    this.previewAttachment.set(attachment)
+    this.previewText.set('')
+    if (this.previewKindOf(attachment) !== 'text') {
+      return
+    }
+    this.previewLoading.set(true)
+    this.attachmentsService.text(attachment).subscribe({
+      next: (text) => {
+        this.previewText.set(text)
+        this.previewLoading.set(false)
+      },
+      error: () => {
+        this.previewText.set('Could not load the file content.')
+        this.previewLoading.set(false)
+      },
+    })
+  }
+
+  closePreview(): void {
+    this.previewAttachment.set(null)
+    this.previewText.set('')
   }
 
   onFileSelected(event: Event): void {
