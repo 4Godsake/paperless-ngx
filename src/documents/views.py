@@ -160,6 +160,7 @@ from documents.models import Correspondent
 from documents.models import CustomField
 from documents.models import CustomFieldInstance
 from documents.models import Document
+from documents.models import DocumentAttachment
 from documents.models import DocumentType
 from documents.models import Note
 from documents.models import PaperlessTask
@@ -174,6 +175,7 @@ from documents.models import WorkflowAction
 from documents.models import WorkflowTrigger
 from documents.permissions import AcknowledgeTasksPermissions
 from documents.permissions import PaperlessAdminPermissions
+from documents.permissions import PaperlessAttachmentPermissions
 from documents.permissions import PaperlessNotePermissions
 from documents.permissions import PaperlessObjectPermissions
 from documents.permissions import TrashPermissions
@@ -200,6 +202,8 @@ from documents.serialisers import BulkEditSerializer
 from documents.serialisers import CorrespondentSerializer
 from documents.serialisers import CustomFieldSerializer
 from documents.serialisers import DeleteDocumentsSerializer
+from documents.serialisers import DocumentAttachmentSerializer
+from documents.serialisers import DocumentAttachmentUploadSerializer
 from documents.serialisers import DocumentBarcodeSerializer
 from documents.serialisers import DocumentSelectionSerializer
 from documents.serialisers import DocumentSerializer
@@ -1985,6 +1989,204 @@ class DocumentViewSet(
                 "error": "error",
             },
         )
+
+    @action(
+        methods=["get", "post", "delete"],
+        detail=True,
+        permission_classes=[PaperlessAttachmentPermissions],
+        pagination_class=None,
+        filter_backends=[],
+    )
+    def attachments(self, request, pk=None):
+        """
+        List (GET), add (POST) or delete (DELETE) attachments of a document.
+
+        DELETE takes the attachment id as a query parameter (?id=), matching the
+        shape of the notes endpoint.
+        """
+        currentUser = request.user
+        try:
+            doc = Document.objects.select_related(
+                "owner",
+                "root_document__owner",
+            ).get(pk=pk)
+        except Document.DoesNotExist:
+            raise Http404
+
+        if currentUser is not None and not has_perms_owner_aware(
+            currentUser,
+            "view_document",
+            doc,
+        ):
+            return HttpResponseForbidden(
+                "Insufficient permissions to view attachments",
+            )
+
+        if request.method == "GET":
+            attachments = doc.attachments.all().order_by("created")
+            return Response(
+                DocumentAttachmentSerializer(attachments, many=True).data,
+            )
+
+        if currentUser is not None and not has_perms_owner_aware(
+            currentUser,
+            "change_document",
+            doc,
+        ):
+            return HttpResponseForbidden(
+                "Insufficient permissions to modify attachments",
+            )
+
+        if request.method == "POST":
+            return self._store_attachment(request, doc, currentUser)
+
+        attachment_id = request.GET.get("id")
+        if not attachment_id:
+            raise ValidationError({"id": "This field is required."})
+        try:
+            attachment_id_int = int(attachment_id)
+        except ValueError:
+            raise ValidationError({"id": "A valid integer is required."})
+
+        attachment = get_object_or_404(
+            DocumentAttachment,
+            id=attachment_id_int,
+            document=doc,
+        )
+
+        if settings.AUDIT_LOG_ENABLED:
+            LogEntry.objects.log_create(
+                instance=doc,
+                changes={"Attachment Deleted": [attachment.id, "None"]},
+                action=LogEntry.Action.UPDATE,
+            )
+
+        attachment.delete()
+
+        return Response(
+            DocumentAttachmentSerializer(
+                doc.attachments.all().order_by("created"),
+                many=True,
+            ).data,
+        )
+
+    def _store_attachment(self, request, doc, user):
+        import hashlib
+
+        upload_serializer = DocumentAttachmentUploadSerializer(data=request.data)
+        upload_serializer.is_valid(raise_exception=True)
+        uploaded = upload_serializer.validated_data["file"]
+
+        max_mb = int(getattr(settings, "PAPERLESS_ATTACHMENT_MAX_MB", 25))
+        if uploaded.size > max_mb * 1024 * 1024:
+            raise ValidationError(
+                {"file": f"Attachment exceeds the {max_mb} MB limit."},
+            )
+
+        max_per_doc = int(
+            getattr(settings, "PAPERLESS_ATTACHMENT_MAX_PER_DOC", 50),
+        )
+        if doc.attachments.count() >= max_per_doc:
+            raise ValidationError(
+                {
+                    "file": f"Document already has the maximum of "
+                    f"{max_per_doc} attachments.",
+                },
+            )
+
+        # Detect the real type from the bytes; never trust the client.
+        uploaded.seek(0)
+        head = uploaded.read(4096)
+        uploaded.seek(0)
+        mime = magic.from_buffer(head, mime=True) or "application/octet-stream"
+        if not (mime.startswith("image/") or mime == "application/pdf"):
+            raise ValidationError(
+                {"file": f"Unsupported attachment type: {mime}"},
+            )
+
+        digest = hashlib.sha256()
+        for chunk in uploaded.chunks():
+            digest.update(chunk)
+        checksum = digest.hexdigest()
+        uploaded.seek(0)
+
+        existing = doc.attachments.filter(checksum=checksum).first()
+        if existing is not None:
+            # Same bytes already attached: return the existing row instead of
+            # storing a second copy.
+            return Response(
+                DocumentAttachmentSerializer(existing).data,
+                status=HTTPStatus.OK,
+            )
+
+        attachment = DocumentAttachment(
+            document=doc,
+            original_name=Path(uploaded.name or "attachment").name[:255],
+            mime_type=mime,
+            size=uploaded.size,
+            checksum=checksum,
+            owner=user,
+        )
+        attachment.file.save(attachment.original_name, uploaded, save=False)
+        attachment.save()
+
+        if settings.AUDIT_LOG_ENABLED:
+            LogEntry.objects.log_create(
+                instance=doc,
+                changes={"Attachment Added": ["None", attachment.id]},
+                action=LogEntry.Action.UPDATE,
+            )
+
+        return Response(
+            DocumentAttachmentSerializer(attachment).data,
+            status=HTTPStatus.CREATED,
+        )
+
+    @action(
+        methods=["get"],
+        detail=True,
+        permission_classes=[PaperlessAttachmentPermissions],
+        filter_backends=[],
+        url_path=r"attachments/(?P<attachment_id>[0-9]+)/download",
+    )
+    def attachment_download(self, request, pk=None, attachment_id=None):
+        currentUser = request.user
+        try:
+            doc = Document.objects.select_related(
+                "owner",
+                "root_document__owner",
+            ).get(pk=pk)
+        except Document.DoesNotExist:
+            raise Http404
+
+        if currentUser is not None and not has_perms_owner_aware(
+            currentUser,
+            "view_document",
+            doc,
+        ):
+            return HttpResponseForbidden(
+                "Insufficient permissions to view attachments",
+            )
+
+        attachment = get_object_or_404(
+            DocumentAttachment,
+            id=attachment_id,
+            document=doc,
+        )
+
+        try:
+            handle = attachment.file.open("rb")
+        except FileNotFoundError:
+            raise Http404
+
+        response = FileResponse(
+            handle,
+            content_type=attachment.mime_type or "application/octet-stream",
+        )
+        response["Content-Disposition"] = (
+            "attachment; filename*=UTF-8''" + quote(attachment.original_name)
+        )
+        return response
 
     @action(methods=["get"], detail=True, filter_backends=[])
     def share_links(self, request, pk=None):

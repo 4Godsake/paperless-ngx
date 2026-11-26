@@ -58,6 +58,7 @@ from documents.models import Correspondent
 from documents.models import CustomField
 from documents.models import CustomFieldInstance
 from documents.models import Document
+from documents.models import DocumentAttachment
 from documents.models import DocumentBarcode
 from documents.models import DocumentType
 from documents.models import MatchingModel
@@ -3719,3 +3720,36 @@ class StoragePathTestSerializer(SerializerWithPerms):
             document_field.queryset = Document.objects.filter(
                 id__in=permitted_document_ids(user),
             )
+
+
+class DocumentAttachmentSerializer(serializers.ModelSerializer[DocumentAttachment]):
+    """Read-only representation of an attachment."""
+
+    download_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = DocumentAttachment
+        fields = (
+            "id",
+            "original_name",
+            "mime_type",
+            "size",
+            "checksum",
+            "created",
+            "download_url",
+        )
+        read_only_fields = fields
+
+    def get_download_url(self, obj: DocumentAttachment) -> str:
+        # Built by hand instead of reverse(): the download route is an @action
+        # with a regex url_path, whose generated URL name is not stable enough
+        # to depend on across upstream versions.
+        return (
+            f"/api/documents/{obj.document_id}/attachments/{obj.pk}/download/"
+        )
+
+
+class DocumentAttachmentUploadSerializer(serializers.Serializer[dict[str, Any]]):
+    """Payload for uploading one attachment (multipart, field name ``file``)."""
+
+    file = serializers.FileField()

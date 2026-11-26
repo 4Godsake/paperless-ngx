@@ -837,3 +837,27 @@ def has_document_operation_permissions(
         has_perms = False
 
     return has_perms
+
+
+class PaperlessAttachmentPermissions(GlobalPermissionsByMethod):
+    """
+    Permissions class that checks for model permissions for attachments.
+
+    Mirrors PaperlessNotePermissions: global model permissions here, plus the
+    per-document owner-aware check performed inside the view action.
+    """
+
+    perms_map = {
+        "OPTIONS": ["documents.view_documentattachment"],
+        "GET": ["documents.view_documentattachment", "documents.view_document"],
+        "POST": [
+            "documents.add_documentattachment",
+            "documents.view_document",
+            "documents.change_document",
+        ],
+        "DELETE": [
+            "documents.delete_documentattachment",
+            "documents.view_document",
+            "documents.change_document",
+        ],
+    }

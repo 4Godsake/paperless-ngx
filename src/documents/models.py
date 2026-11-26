@@ -2216,3 +2216,118 @@ class WorkflowRun(SoftDeleteModel):
 
     def __str__(self) -> str:
         return f"WorkflowRun of {self.workflow} at {self.run_at} on {self.document}"
+
+
+def attachment_upload_path(instance: "DocumentAttachment", filename: str) -> str:
+    """
+    Keep attachments in their own subtree, never under ``documents/``.
+
+    Files below ``MEDIA_ROOT/documents`` are walked by document_renamer,
+    sanity_checker and document_exporter; an attachment stored there would be
+    treated as a document (or as an orphan that gets cleaned up).
+    """
+    safe_name = Path(filename).name or "attachment"
+    return f"attachments/{instance.document_id}/{uuid.uuid4().hex[:8]}_{safe_name}"
+
+
+class DocumentAttachment(SoftDeleteModel):
+    """
+    A supplementary file attached to a document (image, PDF, ...).
+
+    Paperless stores exactly one file per document by design. This model adds
+    the missing "attachments" concept alongside it without altering Document.
+    """
+
+    document = models.ForeignKey(
+        Document,
+        on_delete=models.CASCADE,
+        related_name="attachments",
+        verbose_name=_("document"),
+    )
+
+    file = models.FileField(
+        _("file"),
+        upload_to=attachment_upload_path,
+        max_length=255,
+    )
+
+    original_name = models.CharField(
+        _("original name"),
+        max_length=255,
+    )
+
+    mime_type = models.CharField(
+        _("mime type"),
+        max_length=127,
+    )
+
+    size = models.BigIntegerField(
+        _("size"),
+        default=0,
+    )
+
+    checksum = models.CharField(
+        _("checksum"),
+        max_length=64,
+        db_index=True,
+        help_text=_("SHA256 of the file, used to reject duplicates"),
+    )
+
+    created = models.DateTimeField(
+        _("created"),
+        default=timezone.now,
+        db_index=True,
+    )
+
+    owner = models.ForeignKey(
+        User,
+        blank=True,
+        null=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name=_("owner"),
+    )
+
+    class Meta:
+        ordering = ("created",)
+        verbose_name = _("document attachment")
+        verbose_name_plural = _("document attachments")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["document", "checksum"],
+                name="documents_attachment_unique_per_document",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"Attachment {self.original_name} of document {self.document_id}"
+
+
+def _delete_attachment_file(sender, instance: DocumentAttachment, **kwargs) -> None:  # noqa: ARG001
+    """Drop the stored file when the row is hard-deleted (cascade included)."""
+    if not instance.file:
+        return
+    try:
+        instance.file.delete(save=False)
+    except OSError:  # pragma: no cover - cleanup is best effort
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "Failed to delete attachment file %s",
+            instance.file.name,
+        )
+
+
+def _register_attachment_signals() -> None:
+    # Local import keeps this block self-contained: models.py gains no new
+    # module-level imports, which keeps upstream rebases trivial.
+    from django.db.models.signals import post_delete
+
+    post_delete.connect(
+        _delete_attachment_file,
+        sender=DocumentAttachment,
+        dispatch_uid="documents_documentattachment_delete_file",
+    )
+
+
+_register_attachment_signals()
