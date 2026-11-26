@@ -1,0 +1,181 @@
+name: Fork CI
+
+# 这是 fork 自己的流水线，名字和文件名都跟上游不重名，
+# 目的是 rebase 时上游不会动这个文件，永不冲突。
+# 上游原有的 ci-*.yml 请在 Fork 仓库的 Actions 页面手工 Disable（见 docs/fork/README.md）。
+
+on:
+  push:
+    branches:
+      - fork-base
+      - 'feat/**'
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  pull_request:
+    branches:
+      - fork-base
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: '3.14'
+  NODE_VERSION: '24'
+  UV_VERSION: '0.13.x'
+
+jobs:
+  # 改了 models.py 却忘记生成迁移，是 fork 项目最容易漏的错，单独卡一道
+  migrations:
+    name: Migration check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen --python ${{ env.PYTHON_VERSION }}
+      - name: Check for missing migrations
+        env:
+          PAPERLESS_SECRET_KEY: ci-not-a-real-secret
+        run: |
+          cd src
+          uv run --python ${{ env.PYTHON_VERSION }} --frozen \
+            python manage.py makemigrations --check --dry-run
+      - name: Django system checks
+        env:
+          PAPERLESS_SECRET_KEY: ci-not-a-real-secret
+        run: |
+          cd src
+          uv run --python ${{ env.PYTHON_VERSION }} --frozen \
+            python manage.py check
+
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start test services
+        run: |
+          docker compose -f docker/compose/docker-compose.ci-test.yml pull --quiet
+          docker compose -f docker/compose/docker-compose.ci-test.yml up --detach
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: Install system dependencies
+        timeout-minutes: 12
+        uses: ./.github/actions/apt-install
+        with:
+          packages: unpaper tesseract-ocr ghostscript poppler-utils qpdf
+      - name: Install Python dependencies
+        run: uv sync --frozen --python ${{ env.PYTHON_VERSION }} --group testing
+      - name: Run tests
+        env:
+          PAPERLESS_CI_TEST: '1'
+        run: |
+          uv run --python ${{ env.PYTHON_VERSION }} --frozen \
+            pytest --junitxml=junit.xml -o junit_family=legacy
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-backend
+          path: junit.xml
+          if-no-files-found: ignore
+      - name: Dump service logs
+        if: failure()
+        run: docker compose -f docker/compose/docker-compose.ci-test.yml logs --tail 100
+
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # pnpm 版本由 package.json 的 packageManager 字段决定（pnpm@11.15.1）
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: src-ui/pnpm-lock.yaml
+      - name: Install dependencies
+        working-directory: src-ui
+        run: pnpm install --frozen-lockfile
+      - name: Lint
+        working-directory: src-ui
+        run: pnpm run lint
+      - name: Build (production)
+        working-directory: src-ui
+        run: pnpm exec ng build --configuration production
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: src/documents/static/frontend/
+          if-no-files-found: ignore
+
+  # 镜像构建默认不跑（省额度），只在 fork-base 或 tag 上跑，且默认不推送
+  docker:
+    name: Docker image build
+    needs: [migrations, backend, frontend]
+    if: github.event_name == 'workflow_dispatch' || github.ref_name == 'fork-base' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: paperless-ngx-fork:ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  gate:
+    name: Fork CI Gate
+    needs: [migrations, backend, frontend]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check results
+        env:
+          MIG: ${{ needs.migrations.result }}
+          BE: ${{ needs.backend.result }}
+          FE: ${{ needs.frontend.result }}
+        run: |
+          echo "migrations=${MIG} backend=${BE} frontend=${FE}"
+          if [[ "${MIG}" != "success" || "${BE}" != "success" || "${FE}" != "success" ]]; then
+            echo "::error::Fork CI failed"
+            exit 1
+          fi
