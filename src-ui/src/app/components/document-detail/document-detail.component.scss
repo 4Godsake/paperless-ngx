@@ -114,10 +114,19 @@ textarea.rtl {
   }
 }
 
-// Frosted-glass overlay shown while the preview is still rendering
+// Frosted-glass overlay shown while the preview is still rendering.
+// Positioned inside .thumb-preview, which already owns the preview geometry
+// (absolute, 100% width, height calc(100vh - 160px)) - putting it outside meant
+// the parent had no height and the overlay collapsed to 0px.
 .preview-loading-overlay {
-  z-index: 5;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
   pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   background: rgba(15, 23, 42, 0.32);
   backdrop-filter: blur(10px) saturate(120%);
   -webkit-backdrop-filter: blur(10px) saturate(120%);

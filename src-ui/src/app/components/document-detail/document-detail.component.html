@@ -484,20 +484,15 @@
     @if (showThumbnailOverlay) {
       <img [src]="thumbUrl()" class="mx-auto" [attr.width]="previewZoomScale() === 'page-fit' ? 'auto' : '100%'" [attr.height]="previewZoomScale() === 'page-fit' ? '100%' : 'auto'" alt="Document loading..." i18n-alt />
     }
-  </div>
-  @if (!previewLoaded()) {
-    <div
-      class="position-absolute top-0 start-0 w-100 h-100 d-flex flex-column align-items-center justify-content-center preview-loading-overlay"
-    >
-      <div
-        class="spinner-border text-light preview-loading-spinner"
-        role="status"
-      ></div>
-      <div class="mt-3 fw-semibold preview-loading-text">
-        <ng-container i18n>Loading...</ng-container>
+    @if (!previewLoaded()) {
+      <div class="preview-loading-overlay">
+        <div class="spinner-border text-light preview-loading-spinner" role="status"></div>
+        <div class="mt-3 fw-semibold preview-loading-text">
+          <ng-container i18n>Loading...</ng-container>
+        </div>
       </div>
-    </div>
-  }
+    }
+  </div>
   @if (document()) {
     @switch (archiveContentRenderType) {
       @case (ContentRenderType.PDF) {
