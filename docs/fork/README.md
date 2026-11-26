@@ -23,28 +23,44 @@ feat/xxx       ●───●                     ●───●          单�
 
 ## 一次性初始化（每台开发机 / 每个新 fork 只做一次）
 
-### 1. 在 GitHub 上建 fork
+### 1. 仓库地址（已就绪）
 
-因为没有安装 `gh`，直接网页操作：打开 https://github.com/paperless-ngx/paperless-ngx → 右上角 **Fork** → 选自己的账号 → **取消勾选 "Copy the main branch only"**（要拿全部分支和 tag）。
+| 角色 | 地址 |
+|---|---|
+| `origin`（我们的） | https://github.com/4Godsake/paperless-ngx |
+| `upstream`（上游） | https://github.com/paperless-ngx/paperless-ngx |
 
-或者装 `gh` 后用一条命令：
+**注意仓库可见性**：这是一个**公开 fork**。GitHub 不允许把公开仓库的 fork 改成私有（fork 的可见性由父仓库锁定）。如果以后需要私有，只能新建一个私有空仓库，把 `fork-base` 推过去，并保留 `upstream` remote —— rebase 流程完全不变，只是少了 GitHub 的 fork 关系。
 
-```bash
-winget install GitHub.cli
-gh auth login
-gh repo fork paperless-ngx/paperless-ngx --clone=false
-```
+### 2. 提交身份（强制规则）
 
-### 2. 配置双 remote
+**禁止用公司邮箱 `@shinho.net.cn` 提交到这个仓库。** 这是硬性要求，提交一旦推到公开仓库就永久留在历史里，删不掉。
+
+做法是**只在本仓库设置局部身份**，不动全局配置（全局仍是公司身份，公司项目照常用）：
 
 ```bash
 cd paperless-ngx
-git remote rename origin upstream                                  # 原名改成 upstream
-git remote add origin https://github.com/<你的用户名>/paperless-ngx.git
-git remote -v                                                      # 确认两条都在
+git config user.name  "4Godsake"
+git config user.email "1025744898@qq.com"
+
+# 校验：本仓库用 QQ 邮箱，全局仍是公司邮箱
+git config --get user.email
+git config --global --get user.email
 ```
 
-之后：`git fetch upstream` 拉上游，`git push origin` 推自己的。
+这样写完就不用改回来——`git config`（不带 `--global`）只写进 `.git/config`，只对这个仓库生效。
+
+**克隆到新机器时必须重做这一步**，否则会拿全局身份提交。建议在克隆后立刻执行，并用下面的命令自查历史：
+
+```bash
+git log --format='%h %an <%ae>' v3.5.1..HEAD
+```
+
+如果发现已经用错邮箱提交了（还没 push），用这条命令批量纠正：
+
+```bash
+git rebase v3.5.1 --exec "git commit --amend --no-edit --reset-author"
+```
 
 ### 3. 启用 Actions，并关掉上游那 14 个
 
@@ -58,9 +74,9 @@ Fork 默认 Actions 是关闭的。打开仓库 **Actions** 标签页，点 "I u
 for f in ci-backend ci-docker ci-docs ci-frontend ci-lint ci-release \
          ci-static-analysis cleanup-tags codeql-analysis crowdin \
          issue-bot pr-bot project-actions repo-maintenance translate-strings; do
-  gh workflow disable "$f.yml" -R <你的用户名>/paperless-ngx 2>/dev/null
+  gh workflow disable "$f.yml" -R 4Godsake/paperless-ngx 2>/dev/null
 done
-gh workflow enable fork-ci.yml -R <你的用户名>/paperless-ngx
+gh workflow enable fork-ci.yml -R 4Godsake/paperless-ngx
 ```
 
 没有 `gh` 就在 Actions 页面左侧逐个点进去 → 右上角 **⋯** → **Disable workflow**。要关的清单：
