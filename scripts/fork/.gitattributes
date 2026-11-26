@@ -1,0 +1,4 @@
+# Windows 下 Git 默认会把脚本转成 CRLF，导致 ./script.sh 报 bad interpreter。
+# 在仓库子目录放 .gitattributes 可以只影响本目录，避免改动上游根目录的 .gitattributes（减少 rebase 冲突）。
+* text eol=lf
+*.sh text eol=lf
