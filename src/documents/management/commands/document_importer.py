@@ -498,6 +498,93 @@ class Command(CryptMixin, PaperlessCommand):
                 self.source = Path(tmp_dir)
             self._run_import()
 
+    def _import_attachments(self) -> None:
+        """
+        Restore attachments from the attachments.json sidecar, if present.
+
+        Exports made by unmodified paperless-ngx have no sidecar, so this is a
+        no-op for them. Attachment rows keep their original pk: the importer
+        preserves pks for documents too, so the document_id link stays valid
+        without remapping.
+        """
+        # Local imports keep this block self-contained: no new module-level
+        # imports, which keeps upstream rebases conflict-free.
+        import json
+
+        from django.core.files import File
+
+        from documents.models import DocumentAttachment
+
+        sidecar = self.source / "attachments.json"
+        if not sidecar.is_file():
+            return
+
+        try:
+            payload = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise CommandError(
+                f"Failed to read attachments.json: {e}. "
+                "Documents were imported, attachments were not.",
+            ) from e
+
+        records = payload.get("attachments") or []
+        if not records:
+            return
+
+        self.stdout.write(f"Importing {len(records)} attachment(s)...")
+        imported = 0
+
+        for record in records:
+            document_pk = record.get("document_id")
+            attachment_pk = record.get("pk")
+            if not document_pk or not attachment_pk:
+                continue
+
+            try:
+                document = Document.global_objects.get(pk=document_pk)
+            except Document.DoesNotExist:
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"Skipping attachment {attachment_pk}: "
+                        f"document {document_pk} is not in this archive.",
+                    ),
+                )
+                continue
+
+            if DocumentAttachment.global_objects.filter(pk=attachment_pk).exists():
+                continue
+
+            archive_name = record.get("archive_name")
+            source_file = self.source / archive_name if archive_name else None
+            if source_file is None or not source_file.is_file():
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"Skipping attachment {attachment_pk}: "
+                        f"{archive_name} missing from the archive.",
+                    ),
+                )
+                continue
+
+            attachment = DocumentAttachment(
+                pk=attachment_pk,
+                document=document,
+                original_name=record["original_name"],
+                mime_type=record.get("mime_type") or "application/octet-stream",
+                size=record.get("size") or source_file.stat().st_size,
+                checksum=record.get("checksum") or "",
+            )
+            with FileLock(settings.MEDIA_LOCK):
+                with source_file.open("rb") as handle:
+                    attachment.file.save(
+                        record["original_name"],
+                        File(handle),
+                        save=False,
+                    )
+                attachment.save()
+            imported += 1
+
+        self.stdout.write(f"Restored {imported} attachment(s).")
+
     def _run_import(self) -> None:
         self.pre_check()
         self.load_metadata()
@@ -682,6 +769,8 @@ class Command(CryptMixin, PaperlessCommand):
                     #  archive_filename is present on all documents with
                     #  archived files
                     copy_file_with_basic_stats(archive_path, document.archive_path)
+
+        self._import_attachments()
 
         for record in self.track(
             _iter_share_link_bundle_copy_records(self.manifest_paths),

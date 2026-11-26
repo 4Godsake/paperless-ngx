@@ -510,6 +510,74 @@ class Command(CryptMixin, PaperlessCommand):
             metadata.update(self.get_crypt_params())
         sink.add_json(metadata, "metadata.json")
 
+        # 4. Export attachments into their own sidecar file.
+        # Deliberately NOT part of manifest.json: an unmodified paperless-ngx
+        # must still be able to import our exports, and adding keys to document
+        # records would break its manifest validation.
+        self.export_attachments(sink)
+
+    def export_attachments(self, sink: ExportSink) -> None:
+        """
+        Copy attachment files into the archive and write attachments.json.
+
+        The sidecar contains one record per attachment, keyed by the owning
+        document pk (the importer preserves pks, so no remapping is needed).
+        """
+        from documents.models import DocumentAttachment
+
+        records: list[dict] = []
+
+        attachments = DocumentAttachment.global_objects.order_by(
+            "document_id",
+            "id",
+        ).only(
+            "id",
+            "document_id",
+            "file",
+            "original_name",
+            "mime_type",
+            "size",
+            "checksum",
+        )
+
+        for attachment in attachments.iterator(chunk_size=self.batch_size):
+            if not attachment.document_id or not attachment.file:
+                continue
+
+            source = Path(attachment.file.path)
+            if not source.is_file():
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"Attachment {attachment.pk} (document "
+                        f"{attachment.document_id}) has no file on disk, skipped.",
+                    ),
+                )
+                continue
+
+            arcname = (
+                f"attachments/{attachment.document_id}/"
+                f"{attachment.pk}_{Path(attachment.original_name).name}"
+            )
+
+            if not self.data_only:
+                sink.add_file(source, arcname, checksum=attachment.checksum)
+
+            records.append(
+                {
+                    "pk": attachment.pk,
+                    "document_id": attachment.document_id,
+                    "archive_name": arcname,
+                    "original_name": attachment.original_name,
+                    "mime_type": attachment.mime_type,
+                    "size": attachment.size,
+                    "checksum": attachment.checksum,
+                },
+            )
+
+        if records:
+            sink.add_json({"version": 1, "attachments": records}, "attachments.json")
+            self.stdout.write(f"Exported {len(records)} attachment(s).")
+
     def generate_base_name(self, document: Document) -> Path:
         """
         Generates a unique name for the document, one which hasn't already been exported (or will be)

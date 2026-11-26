@@ -2061,7 +2061,13 @@ class DocumentViewSet(
                 action=LogEntry.Action.UPDATE,
             )
 
-        attachment.delete()
+        # Hard delete on purpose: this model is a SoftDeleteModel, and a soft
+        # delete would leave the file on disk forever while the UI claims it is
+        # gone.
+        if hasattr(attachment, "hard_delete"):
+            attachment.hard_delete()
+        else:  # pragma: no cover - fallback if the base class changes
+            attachment.delete()
 
         return Response(
             DocumentAttachmentSerializer(
