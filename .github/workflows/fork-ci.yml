@@ -92,6 +92,9 @@ jobs:
       - name: Run tests
         env:
           PAPERLESS_CI_TEST: '1'
+          # settings 里对 SECRET_KEY 做了强制校验（空值或 change-me 直接抛
+          # ImproperlyConfigured），缺了它 Django 根本加载不起来。
+          PAPERLESS_SECRET_KEY: ci-not-a-real-secret
         run: |
           uv run --python ${{ env.PYTHON_VERSION }} --frozen \
             pytest --junitxml=junit.xml -o junit_family=legacy
@@ -114,9 +117,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # pnpm 版本由 package.json 的 packageManager 字段决定（pnpm@11.15.1）
+      # package.json 里没有 packageManager 字段，必须在这里显式指定版本，
+      # 否则 pnpm/action-setup 会直接报 "No pnpm version is specified"。
       - uses: pnpm/action-setup@v4
         with:
+          version: 11.15.1
           run_install: false
       - uses: actions/setup-node@v4
         with:
@@ -143,7 +148,8 @@ jobs:
   docker:
     name: Docker image build
     needs: [migrations, backend, frontend]
-    if: github.event_name == 'workflow_dispatch' || github.ref_name == 'fork-base' || startsWith(github.ref, 'refs/tags/')
+    # 只在手工触发或打 tag 时构建，推分支不跑：一次 45 分钟，白白消耗额度
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
